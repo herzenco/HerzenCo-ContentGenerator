@@ -71,6 +71,33 @@ sets their own password. Deployment scripts never generate, copy, or change owne
 
 ## Verification and remaining operational boundaries
 
+### Vercel Web Analytics dashboard
+
+`/metrics` displays Vercel Web Analytics beside the existing first-party V3 metrics, with
+7- and 30-day UTC periods. Vercel supplies its own period totals, daily traffic, top pages,
+referrers, countries, devices, browsers, operating systems, campaign sources, campaigns, and
+custom events through the official Web Analytics API. First-party engagement and lead counts
+remain independent and are never summed with Vercel's traffic or events. Daily visitor counts
+are not summed to derive period visitors.
+
+All provider requests run on the server after session/role authorization, use the fixed website
+project and production environment, and are cached in five-minute windows. No new raw visitor
+data or provider credentials are stored in V3. The authenticated reporting endpoint is
+`/api/workspace/metrics/vercel?days=30`. Missing credentials, disabled collection, provider errors,
+or missing breakdowns appear as unavailable, never fabricated zero totals. The existing first-party
+report remains available when Vercel is unavailable.
+
+Activation requires Web Analytics enabled for the website project in Vercel and a server-only
+`VERCEL_ANALYTICS_TOKEN` in the content project's production environment. Use a dedicated
+project-scoped token for `herzen-co-unified`, with an expiration and rotation reminder; personal
+API tokens may still permit writes within that single project, so never use a full-account or
+team-wide token. The application makes only GET requests to fixed analytics endpoints.
+The website's Web Analytics collection is already enabled and has real data. The connected app
+cannot mint a personal access token; the owner must create the project-scoped credential and
+save it in the content project's production environment. Do not re-enable collection or change
+the team's plan. The count API truncates its exclusive end to a UTC day, so total queries use
+tomorrow's midnight to include the current day; aggregate queries use the current reporting cutoff.
+
 Run typecheck, lint, build, publication tests, and both content-protection checks before release.
 The website's tests cover feed pagination, private-field stripping in metrics, and scoped rebuild
 authorization. Database checks verify private-table privileges, immutable versions, and metric
