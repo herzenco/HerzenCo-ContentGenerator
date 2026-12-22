@@ -1,4 +1,3 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod/v4";
@@ -18,16 +17,15 @@ export async function POST(request: Request) {
   if (origin && origin !== endpoint) return Response.json({ error: "invalid_origin" }, { status: 403, headers });
 
   const token = request.headers.get("authorization")?.match(/^Bearer ([0-9a-f]{64})$/i)?.[1];
-  const expectedDigest = process.env.GROKBOT_MCP_TOKEN_SHA256?.trim();
-  if (!token || !expectedDigest || !/^[0-9a-f]{64}$/i.test(expectedDigest) ||
-      !timingSafeEqual(createHash("sha256").update(token).digest(), Buffer.from(expectedDigest, "hex"))) {
-    return Response.json({ error: "unauthorized" }, {
-      status: 401, headers: { ...headers, "WWW-Authenticate": 'Bearer realm="Herzen Content"' },
-    });
+  if (!token) return unauthorized();
+  const db = createSupabasePublicClient();
+  const { data: allowed, error: authError } = await db.rpc("grokbot_connector_authorized", { p_token: token });
+  if (authError && authError.code !== "42501") {
+    return Response.json({ error: "connector_unavailable" }, { status: 503, headers });
   }
+  if (authError || allowed !== true) return unauthorized();
 
   const server = new McpServer({ name: "herzen-content-grok", version: "1.0.0" });
-  const db = createSupabasePublicClient();
 
   server.registerTool("list_website_articles", {
     title: "Find Herzen Co. website articles",
@@ -89,6 +87,12 @@ export async function POST(request: Request) {
 
 export function GET() {
   return new Response(null, { status: 405, headers: { ...headers, Allow: "POST" } });
+}
+
+function unauthorized() {
+  return Response.json({ error: "unauthorized" }, {
+    status: 401, headers: { ...headers, "WWW-Authenticate": 'Bearer realm="Herzen Content"' },
+  });
 }
 
 function toolResult(data: Record<string, unknown>) {
