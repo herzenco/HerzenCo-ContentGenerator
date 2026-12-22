@@ -30,6 +30,23 @@ Unpublishing and republishing are human-only workspace actions:
 
 Both routes require an authenticated `admin` or `publisher`. They are intentionally absent from the agent REST API and MCP tool registry.
 
+## Grok Bot custom connector
+
+In Grok Bot, open **Connect apps → Add a custom connector**. Set the name to **Herzen Content**,
+the type to **Remote HTTPS**, and the URL to `https://content.herzenco.co/mcp/grok`. Add an
+`Authorization` header with `Bearer <connector token>` as its value.
+
+- `list_website_articles` finds the IDs and versions of saved website articles.
+- `publish_website_article` publishes an exact saved version from the review queue and requests a website build. The result includes the canonical URL and the status of the build request.
+- `get_website_analytics` reports first-party pageviews and leads for the past 7 or 30 UTC days and includes the Vercel report when configured.
+
+Activation requires `supabase/shared-v3/009_grokbot_connector.sql` in the Herzen V3 database.
+Generate a dedicated token with `openssl rand -hex 32` and set `GROKBOT_MCP_TOKEN_SHA256`
+in the content project's production environment to the SHA-256 hex digest of the token text
+without a trailing newline. Save the same digest in `private.integration_secret_hashes`
+under `grokbot_mcp`. Store the token in Grok Bot's header field. Rotate or revoke access
+by replacing or removing the database digest, then update the Vercel digest and connector as needed.
+
 The primary manual workflow is Quick Generate: submit a short prompt, pick the target property, optionally set a publish date, and let the same queued pipeline draft, QA, enrich, publish, schedule, or route the item to review.
 
 ## Phase 0 Status
