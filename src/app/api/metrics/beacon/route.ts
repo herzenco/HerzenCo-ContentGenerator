@@ -1,52 +1,36 @@
-import { NextRequest, NextResponse } from "next/server";
+import { timingSafeEqual } from "node:crypto";
+import { createSupabasePublicClient } from "@/utils/supabase/admin";
+import { z } from "zod";
 
-type BeaconPayload = {
-  propertySlug?: unknown;
-  slug?: unknown;
-};
+export const runtime = "nodejs";
+const schema = z.object({
+  eventId: z.string().uuid(),
+  event: z.enum(["page_viewed", "page_engagement_completed", "lead_cta_clicked", "inquiry_submitted"]),
+  pagePath: z.string().max(300).regex(/^\/(?:[a-zA-Z0-9/_-]*)$/),
+  activeSeconds: z.number().int().min(0).max(86400).optional(),
+});
 
-export async function POST(request: NextRequest) {
-  let payload: BeaconPayload;
-
-  try {
-    payload = (await request.json()) as BeaconPayload;
-  } catch {
-    return NextResponse.json({ error: "invalid_json" }, { status: 400 });
+export async function POST(request: Request) {
+  const expected = process.env.METRICS_INGEST_SECRET || "";
+  const provided = request.headers.get("authorization")?.replace(/^Bearer /, "") || "";
+  const left = Buffer.from(provided), right = Buffer.from(expected);
+  if (!right.length || left.length !== right.length || !timingSafeEqual(left, right)) {
+    return Response.json({ error: "unauthorized" }, { status: 401 });
   }
-
-  const propertySlug =
-    typeof payload.propertySlug === "string" ? payload.propertySlug.trim() : "";
-  const slug = typeof payload.slug === "string" ? payload.slug.trim() : "";
-
-  if (!propertySlug || !slug) {
-    return NextResponse.json(
-      { error: "propertySlug_and_slug_required" },
-      { status: 400 },
-    );
+  const body = await request.text();
+  if (Buffer.byteLength(body) > 2048) return Response.json({ error: "request_too_large" }, { status: 413 });
+  let raw: unknown;
+  try { raw = JSON.parse(body); } catch { return Response.json({ error: "invalid_json" }, { status: 400 }); }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) return Response.json({ error: "invalid_metric" }, { status: 400 });
+  const { error } = await createSupabasePublicClient().rpc("ingest_shared_metric", {
+    p_secret: expected,
+    p_event_id: parsed.data.eventId, p_event_name: parsed.data.event,
+    p_page_path: parsed.data.pagePath, p_active_seconds: parsed.data.activeSeconds ?? 0,
+  });
+  if (error) {
+    console.error("Metric persistence failed", { code: error.code });
+    return Response.json({ error: "metrics_unavailable" }, { status: 503 });
   }
-
-  const ip =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-    request.headers.get("x-real-ip") ??
-    "local";
-  const today = new Date().toISOString().slice(0, 10);
-  const dedupeKey = await dailyDedupeKey(`${today}:${ip}:${propertySlug}:${slug}`);
-
-  return NextResponse.json(
-    {
-      ok: true,
-      mode: "local-stub",
-      dedupeKey,
-    },
-    { status: 202 },
-  );
-}
-
-async function dailyDedupeKey(value: string) {
-  const bytes = new TextEncoder().encode(value);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest))
-    .slice(0, 12)
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  return Response.json({ ok: true }, { status: 202 });
 }

@@ -295,7 +295,12 @@ export async function savePublishedContent(supabase: SupabaseClient, input: {
 export async function triggerWebsiteBuild(deployHookUrl?: string | null) {
   deployHookUrl = deployHookUrl?.trim();
   if (!deployHookUrl) throw new Error("DEPLOY_HOOK_URL is not configured");
-  const response = await fetch(deployHookUrl, { method: "POST", cache: "no-store" });
+  const isSharedWebsite = deployHookUrl === "https://www.herzenco.co/api/content-rebuild";
+  if (isSharedWebsite && !process.env.CONTENT_PUBLISH_SECRET) throw new Error("CONTENT_PUBLISH_SECRET is not configured");
+  const response = await fetch(deployHookUrl, { method: "POST", cache: "no-store",
+    ...(isSharedWebsite ? { headers: { authorization: `Bearer ${process.env.CONTENT_PUBLISH_SECRET}` } } : {}),
+    signal: AbortSignal.timeout(15000),
+  });
   if (!response.ok) {
     throw new Error(`Website deploy hook returned ${response.status}`);
   }

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createSupabaseAdminClient } from "@/utils/supabase/admin";
+import { createSupabaseAdminClient, getServerUser } from "@/utils/supabase/admin";
 
 export interface ContentAuditChange {
   field: string;
@@ -22,10 +22,10 @@ export async function recordContentAudit(input: {
   changes?: ContentAuditChange[];
   metadata?: Record<string, unknown>;
 }) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   let actorEmail = input.actor.email?.trim().toLowerCase() ?? "";
   if (!actorEmail && input.actor.userId) {
-    const { data } = await admin.auth.admin.getUserById(input.actor.userId);
+    const { data } = await getServerUser(admin, input.actor.userId);
     actorEmail = data.user?.email?.toLowerCase() ?? "";
   }
   if (!actorEmail) {
@@ -51,7 +51,7 @@ export async function recordContentAudit(input: {
 }
 
 export async function listContentAudit(contentItemId: string) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data, error } = await admin
     .from("content_audit_events")
     .select("id, created_at, actor_user_id, actor_email, actor_type, action, content_version, changes, metadata")

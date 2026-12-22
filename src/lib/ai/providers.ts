@@ -187,8 +187,44 @@ export class OpenAiProvider implements ContentAiProvider {
   }
 }
 
+class GatewayProvider implements ContentAiProvider {
+  constructor(public provider: AiProvider) {}
+  isConfigured() {
+    return Boolean(process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN);
+  }
+  async generateText(request: TextGenerationRequest): Promise<TextGenerationResult> {
+    const model = request.model.includes("/") ? request.model : this.provider === "openai"
+      ? `openai/${request.model}` : "anthropic/claude-sonnet-4.6";
+    const client = new OpenAI({
+      apiKey: process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN,
+      baseURL: "https://ai-gateway.vercel.sh/v1",
+      timeout: request.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxRetries: 1,
+    });
+    const response = await client.chat.completions.create({
+      model, max_tokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+      messages: [
+        ...(request.instructions ? [{ role: "system" as const, content: request.instructions }] : []),
+        { role: "user", content: request.prompt },
+      ],
+      ...(request.jsonSchema ? { response_format: { type: "json_schema" as const,
+        json_schema: { name: "content_result", schema: request.jsonSchema } } } : {}),
+    });
+    const text = response.choices[0]?.message.content?.trim();
+    if (!text) throw new EmptyProviderResponseError(this.provider);
+    return { text, model: response.model, provider: this.provider,
+      tokensIn: response.usage?.prompt_tokens, tokensOut: response.usage?.completion_tokens };
+  }
+  async generateImage(): Promise<ImageGenerationResult> {
+    throw new ImageGenerationNotSupportedError(this.provider);
+  }
+}
+
 export function getProvider(provider: AiProvider): ContentAiProvider {
-  if (provider === "anthropic") return new AnthropicProvider();
-  if (provider === "openai") return new OpenAiProvider();
-  throw new UnsupportedProviderError(provider);
+  const direct = provider === "anthropic" ? new AnthropicProvider()
+    : provider === "openai" ? new OpenAiProvider() : null;
+  if (!direct) throw new UnsupportedProviderError(provider);
+  if (!direct.isConfigured() && (process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN)) {
+    return new GatewayProvider(provider);
+  }
+  return direct;
 }

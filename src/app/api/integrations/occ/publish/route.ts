@@ -29,7 +29,7 @@ export async function POST(request: Request) {
   try {
     const featuredImageUrl = input.featured_image?.url || null;
     const content = await savePublishedContent(
-      createSupabaseAdminClient(),
+      await createSupabaseAdminClient(),
       {
         property: "herzenco",
         contentType: "article",

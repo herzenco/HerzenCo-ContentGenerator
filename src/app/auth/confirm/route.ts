@@ -6,9 +6,20 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const tokenHash = searchParams.get("token_hash");
   const type = searchParams.get("type") as EmailOtpType | null;
-  const next = searchParams.get("next") ?? "/";
+  const requestedNext = searchParams.get("next") ?? "/";
+  const next = requestedNext.startsWith("/") && !requestedNext.startsWith("//") ? requestedNext : "/";
   const redirectTo = request.nextUrl.clone();
   redirectTo.pathname = next;
+
+  const code = searchParams.get("code");
+  if (code) {
+    const supabase = await createServerSupabaseClient();
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    if (!error) {
+      redirectTo.search = "";
+      return NextResponse.redirect(redirectTo);
+    }
+  }
 
   if (tokenHash && type) {
     const supabase = await createServerSupabaseClient();

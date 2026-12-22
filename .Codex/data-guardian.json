@@ -4,7 +4,7 @@
     {
       "name": "content_engine_supabase",
       "type": "supabase",
-      "project_id": "cxfdwlbbalofjmgwlrhx",
+      "project_id": "cdxrdjtzmjprjabltkjw",
       "connection_env": "SUPABASE_SERVICE_ROLE_KEY",
       "url_env": "NEXT_PUBLIC_SUPABASE_URL",
       "critical_tables": [

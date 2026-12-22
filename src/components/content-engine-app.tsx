@@ -153,9 +153,10 @@ interface WorkspaceContentRecord {
     social_meta?: ContentItem["socialMeta"];
     eval_results?: Array<{
       check_name: string;
+      created_at?: string;
       score: number;
       passed: boolean;
-      details?: { detail?: string; hard?: boolean; reviewer?: string; model?: string };
+      details?: { runId?: string; detail?: string; hard?: boolean; reviewer?: string; model?: string };
     }>;
   } | null;
 }
@@ -877,7 +878,8 @@ export function ContentEngineApp({ initialReviewId, userEmail, role }: ContentEn
   const [propertyTab, setPropertyTab] = useState<PropertyTab>("profile");
   const [performanceDays, setPerformanceDays] = useState<7 | 30 | 90>(30);
   const [query, setQuery] = useState("");
-  const [toast, setToast] = useState("Local workspace ready");
+  const [toast, setToast] = useState("Loading shared workspace");
+  const [settingsReady, setSettingsReady] = useState(false);
   const [approvalRequest, setApprovalRequest] = useState<{
     id: string;
     mode: "now" | "scheduled";
@@ -937,6 +939,45 @@ export function ContentEngineApp({ initialReviewId, userEmail, role }: ContentEn
     }, 150);
     return () => window.clearTimeout(syncTimer);
   }, [initialReviewId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/workspace/settings", { signal: controller.signal })
+      .then(async (response) => response.ok ? response.json() : null)
+      .then((payload) => {
+        if (!payload?.data) return;
+        const rows = payload.data as Array<{ slug: PropertySlug; name: string; base_url: string;
+          language: "en" | "es"; auto_publish_threshold: number; images_enabled: boolean;
+          brand_profiles: Array<Record<string, unknown>>; brand_context_docs: Array<Record<string, unknown>> }>;
+        setSettingsReady(true);
+        const list = (value: unknown) => Array.isArray(value) ? value.join("; ") : String(value ?? "");
+        setState((current) => ({ ...current,
+          properties: rows.flatMap((row) => {
+            const prior = current.properties.find((p) => p.slug === row.slug);
+            return prior ? [{ ...prior, name: row.name, domain: new URL(row.base_url).hostname,
+              language: row.language === "es" ? "Spanish" as const : "English" as const, threshold: row.auto_publish_threshold, imagesEnabled: row.images_enabled }] : [];
+          }),
+          brands: rows.map((row) => {
+            const brand = Array.isArray(row.brand_profiles) ? row.brand_profiles[0] : row.brand_profiles;
+            const b = brand || {};
+            return { property: row.slug, voice: String(b.voice_description ?? ""), audience: String(b.audience ?? ""),
+              pillars: list(b.content_pillars), banned: list(b.banned_topics_claims),
+              cta: String((b.cta_defaults as { guidance?: string })?.guidance ?? ""),
+              styleExamples: (b.style_examples as string[]) ?? [], visualStyleDescription: String(b.visual_style_description ?? ""),
+              visualPalette: String(b.visual_palette ?? ""), visualRules: list(b.visual_rules) };
+          }),
+          contextDocs: rows.flatMap((row) => row.brand_context_docs.filter((doc) => !row.brand_context_docs.some((other) => other.supersedes_id === doc.id)).map((doc) => ({
+            id: String(doc.id), property: row.slug, title: String(doc.title), contentMd: String(doc.content_md),
+            source: doc.source as "written" | "upload", active: Boolean(doc.active), sortOrder: Number(doc.sort_order), createdAt: String(doc.created_at),
+          }))),
+        }));
+      }).catch(() => undefined);
+    void fetch("/api/workspace/metrics", { signal: controller.signal })
+      .then(async (response) => response.ok ? response.json() : null)
+      .then((payload) => { if (payload?.data) setState((current) => ({ ...current, metrics: payload.data })); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     window.localStorage.setItem("herzen-home-options-open", String(homeOptionsOpen));
@@ -1083,6 +1124,7 @@ export function ContentEngineApp({ initialReviewId, userEmail, role }: ContentEn
 
   async function createContentFromForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!settingsReady) { setToast("Shared workspace settings are not loaded yet. Please reload and try again."); return; }
     if (!form.prompt.trim()) {
       setToast("Prompt required");
       return;
@@ -1098,6 +1140,12 @@ export function ContentEngineApp({ initialReviewId, userEmail, role }: ContentEn
     if (!property) {
       setToast("Property not found");
       return;
+    }
+    if (role === "admin") {
+      clearTimeout(brandSaveTimers.current.get(form.property));
+      brandSaveQueues.current.delete(form.property);
+      const brand = state.brands.find((entry) => entry.property === form.property);
+      if (brand && !await queueBrandSave(form.property, brand)) return;
     }
     const contentType = normalizeContentTypeForProperty(property, form.contentType);
     setToast("OpenAI is writing. Anthropic will review next.");
@@ -1604,12 +1652,43 @@ export function ContentEngineApp({ initialReviewId, userEmail, role }: ContentEn
     }));
   }
 
+  async function saveContextDocument(doc: BrandContextDoc) {
+    const previousId = /^[0-9a-f-]{36}$/i.test(doc.id) ? doc.id : null;
+    const response = await fetch("/api/workspace/context", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...doc, previousId }) }).catch(() => null);
+    const payload = response ? await response.json().catch(() => null) : null;
+    if (!response?.ok || !payload?.data) { setToast(payload?.message || "Document could not be saved"); return; }
+    const row = payload.data;
+    const saved: BrandContextDoc = { id: row.id, property: doc.property, title: row.title, contentMd: row.content_md,
+      source: row.source, active: row.active, sortOrder: row.sort_order, createdAt: row.created_at };
+    setState((current) => ({ ...current, contextDocs: [saved, ...current.contextDocs.filter((entry) => entry.id !== doc.id)] }));
+    setToast("Document saved to shared database; prior versions preserved");
+  }
+
+  const brandSaveQueues = useRef(new Map<PropertySlug, Partial<BrandProfile>>());
+  const brandSaveTimers = useRef(new Map<PropertySlug, ReturnType<typeof setTimeout>>());
+  const brandSaveChain = useRef<Promise<boolean>>(Promise.resolve(true));
+  function queueBrandSave(property: PropertySlug, patch: Partial<BrandProfile>) {
+    const save = async () => {
+      const response = await fetch("/api/workspace/settings", { method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ property, patch }) }).catch(() => null);
+      setToast(response?.ok ? "Brand profile saved to shared database" : "Brand profile could not be saved");
+      return Boolean(response?.ok);
+    };
+    brandSaveChain.current = brandSaveChain.current.catch(() => false).then(save);
+    return brandSaveChain.current;
+  }
   function updateBrand(property: PropertySlug, patch: Partial<BrandProfile>) {
-    setState((current) => ({
-      ...current,
-      brands: current.brands.map((brand) =>
-        brand.property === property ? { ...brand, ...patch } : brand,
-      ),
+    setToast("Saving brand profile…");
+    brandSaveQueues.current.set(property, { ...brandSaveQueues.current.get(property), ...patch });
+    clearTimeout(brandSaveTimers.current.get(property));
+    brandSaveTimers.current.set(property, setTimeout(() => {
+      const pending = brandSaveQueues.current.get(property);
+      brandSaveQueues.current.delete(property);
+      if (pending) void queueBrandSave(property, pending);
+    }, 600));
+    setState((current) => ({ ...current,
+      brands: current.brands.map((brand) => brand.property === property ? { ...brand, ...patch } : brand),
     }));
   }
 
@@ -1836,12 +1915,11 @@ export function ContentEngineApp({ initialReviewId, userEmail, role }: ContentEn
                     ],
                   }))
                 }
-                onDeleteDoc={(id) =>
-                  setState((current) => ({
-                    ...current,
-                    contextDocs: current.contextDocs.filter((doc) => doc.id !== id),
-                  }))
-                }
+                onDeleteDoc={(id) => {
+                  const doc = state.contextDocs.find((entry) => entry.id === id);
+                  if (doc) void saveContextDocument({ ...doc, active: false });
+                }}
+                onSaveDoc={(doc) => { void saveContextDocument(doc); }}
                 onSelectProperty={setSelectedPropertySlug}
                 onSetTab={setPropertyTab}
                 onPublish={publishNow}
@@ -3262,6 +3340,7 @@ function PropertiesView({
   metrics,
   onAddProperty,
   onDeleteDoc,
+  onSaveDoc,
   onSelectProperty,
   onPublish,
   onRunAutopilot,
@@ -3291,6 +3370,7 @@ function PropertiesView({
     autopilotPatch?: Partial<AutopilotSetting>,
   ) => void;
   onDeleteDoc: (id: string) => void;
+  onSaveDoc: (doc: BrandContextDoc) => void;
   onPublish: (id: string) => void;
   onRunAutopilot: (property: PropertySlug) => void;
   onSelectProperty: (slug: PropertySlug) => void;
@@ -3910,7 +3990,7 @@ function PropertiesView({
                           onClick={() => onDeleteDoc(doc.id)}
                           type="button"
                         >
-                          Delete
+                          Archive
                         </button>
                       </div>
                     </div>
@@ -3921,6 +4001,7 @@ function PropertiesView({
                       }
                       value={doc.contentMd}
                     />
+                    <button className="mt-3 rounded border border-[var(--border-soft)] px-3 py-2 text-sm" type="button" onClick={() => onSaveDoc(doc)}>Save document</button>
                     <p className="mt-2 font-mono text-xs text-white/40">
                       {doc.contentMd.length.toLocaleString()} / 50,000 characters
                     </p>
@@ -4752,6 +4833,7 @@ function PerformanceView({
 
   return (
     <div className="space-y-5">
+      <a className="text-sm underline" href="/metrics">View all website metrics →</a>
       <Panel>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap gap-2">
@@ -6127,6 +6209,10 @@ function normalizeState(saved: Partial<EngineState>): EngineState {
 function workspaceRecordToContentItem(record: WorkspaceContentRecord): ContentItem | null {
   const version = record.latestVersion;
   if (!version?.title || !version.body_mdx) return null;
+  const orderedEvals = [...(version.eval_results ?? [])].sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")));
+  const latestRun = orderedEvals[0]?.details?.runId;
+  const displayEvals = latestRun ? orderedEvals.filter((result) => result.details?.runId === latestRun)
+    : [...new Map(orderedEvals.toReversed().map((result) => [result.check_name, result])).values()];
   const statusMap: Record<string, ContentStatus> = {
     draft: "drafting",
     in_qa: "qa",
@@ -6161,7 +6247,7 @@ function workspaceRecordToContentItem(record: WorkspaceContentRecord): ContentIt
     excerpt: version.excerpt ?? "",
     metaTitle: version.meta_title ?? version.title.slice(0, 60),
     metaDescription: version.meta_description ?? (version.excerpt ?? "").slice(0, 155),
-    evals: (version.eval_results ?? []).map((result) => ({
+    evals: displayEvals.map((result) => ({
       name: result.check_name,
       score: result.score,
       passed: result.passed,
