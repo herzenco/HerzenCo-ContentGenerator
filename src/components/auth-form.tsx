@@ -8,10 +8,7 @@ interface AuthFormProps {
   allowedDomain: string;
 }
 
-type AuthMode = "sign-in" | "create";
-
 export function AuthForm({ allowedDomain }: AuthFormProps) {
-  const [mode, setMode] = useState<AuthMode>("sign-in");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
@@ -36,30 +33,14 @@ export function AuthForm({ allowedDomain }: AuthFormProps) {
 
     setIsSubmitting(true);
     const supabase = createClient();
-    const authCall =
-      mode === "sign-in"
-        ? supabase.auth.signInWithPassword({
-            email: normalizedEmail,
-            password,
-          })
-        : supabase.auth.signUp({
-            email: normalizedEmail,
-            password,
-            options: {
-              emailRedirectTo: `${window.location.origin}/auth/confirm`,
-            },
-          });
-
-    const { error } = await authCall;
+    const { error } = await supabase.auth.signInWithPassword({
+      email: normalizedEmail,
+      password,
+    });
     setIsSubmitting(false);
 
     if (error) {
       setMessage(error.message);
-      return;
-    }
-
-    if (mode === "create") {
-      setMessage("Account created. Check your email if confirmation is required.");
       return;
     }
 
@@ -109,10 +90,10 @@ export function AuthForm({ allowedDomain }: AuthFormProps) {
           <div className="flex items-start justify-between gap-4">
             <div>
               <p className="editorial-eyebrow">
-                {mode === "sign-in" ? "Sign in" : "Create account"}
+                Sign in
               </p>
               <h2 className="editorial-title mt-2 text-3xl">
-                {mode === "sign-in" ? "Welcome back" : "Join the workspace"}
+                Welcome back
               </h2>
             </div>
             <div className="flex h-10 w-10 items-center justify-center border border-[var(--color-clay)]/35 bg-[var(--color-clay)]/8 text-[var(--color-clay)]">
@@ -142,7 +123,7 @@ export function AuthForm({ allowedDomain }: AuthFormProps) {
               <span className="mt-2 flex items-center gap-2 border border-[var(--color-border)] bg-[var(--color-paper)] px-3 py-3 focus-within:border-[var(--color-clay)] focus-within:ring-2 focus-within:ring-[var(--color-clay)]/15">
                 <LockKeyhole size={16} className="text-[var(--color-text-muted)]" />
                 <input
-                  autoComplete={mode === "sign-in" ? "current-password" : "new-password"}
+                  autoComplete="current-password"
                   className="w-full bg-transparent text-sm text-[var(--color-ink)] outline-none placeholder:text-[var(--color-text-muted)]"
                   minLength={6}
                   onChange={(event) => setPassword(event.target.value)}
@@ -166,33 +147,21 @@ export function AuthForm({ allowedDomain }: AuthFormProps) {
             type="submit"
           >
             {isSubmitting && <Loader2 size={16} className="animate-spin" />}
-            {mode === "sign-in" ? "Sign in" : "Create account"}
+            Sign in
           </button>
-
-          {mode === "sign-in" && (
-            <button
-              className="mt-3 inline-flex w-full items-center justify-center gap-2 border border-[var(--color-border)] px-4 py-3 text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink)] transition-colors hover:border-[var(--color-clay)] hover:text-[var(--color-clay)] disabled:cursor-not-allowed disabled:opacity-60"
-              disabled={isSubmitting}
-              onClick={handleMagicLink}
-              type="button"
-            >
-              <Mail size={16} />
-              Email me a sign-in link
-            </button>
-          )}
 
           <button
-            className="mt-4 w-full text-center text-sm text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-clay)]"
-            onClick={() => {
-              setMode(mode === "sign-in" ? "create" : "sign-in");
-              setMessage("");
-            }}
+            className="mt-3 inline-flex w-full items-center justify-center gap-2 border border-[var(--color-border)] px-4 py-3 text-xs font-semibold uppercase tracking-[0.12em] text-[var(--color-ink)] transition-colors hover:border-[var(--color-clay)] hover:text-[var(--color-clay)] disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={isSubmitting}
+            onClick={handleMagicLink}
             type="button"
           >
-            {mode === "sign-in"
-              ? "Need an account? Create one"
-              : "Already have an account? Sign in"}
+            <Mail size={16} />
+            Email me a sign-in link
           </button>
+          <p className="mt-4 text-center text-sm text-[var(--color-text-secondary)]">
+            Access is by owner approval only. Public registration is closed.
+          </p>
         </form>
       </section>
     </main>

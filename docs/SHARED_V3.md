@@ -59,8 +59,15 @@ usage follows the team's existing billing and limits. Image generation still req
 direct provider; it is not a condition for text publishing.
 
 Set Supabase Auth's Site URL to `https://content.herzenco.co` and allow the exact
-`https://content.herzenco.co/auth/confirm` redirect. Users create their own password and confirm
-email. No owner passwords are generated, copied, or changed by deployment scripts.
+`https://content.herzenco.co/auth/confirm` redirect. Public signup is disabled in Supabase Auth, anonymous sign-ins are disabled,
+and the app offers sign-in only. Magic links use `shouldCreateUser: false`.
+
+New operators require explicit approval from the owner before any account or permission is added.
+Provision approved accounts through the trusted Supabase Auth admin API or dashboard, with signup
+remaining disabled, then assign only the approved role in the private allowlist and trusted app
+metadata. Do not insert hand-crafted credentials into `auth.users`, expose an account-creation
+endpoint, or reopen public signup. Use the supported invitation or password-setup flow so the user
+sets their own password. Deployment scripts never generate, copy, or change owner passwords.
 
 ## Verification and remaining operational boundaries
 
