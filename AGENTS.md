@@ -13,3 +13,11 @@ Saved content is immutable user data. Never delete or overwrite an existing cont
 content version, never run destructive database commands, and never bypass the content
 pre-push guard. Revisions must create append-only versions; visibility changes must be
 reversible and audited.
+
+## Owner-controlled account provisioning
+
+Public Supabase Auth signup and anonymous sign-in must remain disabled. The content app is
+sign-in only; email links must set `shouldCreateUser: false`. Never add or invite an account,
+expand a role, or re-enable signup without the owner's explicit instruction for that person
+and access level. Provision approved users through the trusted Supabase Auth admin API or
+dashboard while public signup remains disabled; do not create credentials with raw SQL.
