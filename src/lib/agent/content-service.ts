@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { getProvider } from "@/lib/ai/providers";
 import type { AgentPrincipal } from "@/lib/agent/auth";
 import { recordContentAudit, type ContentAuditChange } from "@/lib/content-audit";
@@ -9,7 +9,7 @@ import {
   recordResearchUsage,
   sunsetExpiredResearchForPropertyId,
 } from "@/lib/property-knowledge";
-import { createSupabaseAdminClient } from "@/utils/supabase/admin";
+import { createSupabaseAdminClient, getServerUser } from "@/utils/supabase/admin";
 
 type ContentType = "article" | "newsletter" | "social_post";
 
@@ -84,7 +84,7 @@ interface AgentContentRecord {
 }
 
 export async function listAgentProperties() {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data, error } = await admin
     .from("properties")
     .select("id, name, slug, base_url, language, active")
@@ -99,7 +99,7 @@ export async function listAgentContent(options: {
   status?: string;
   limit?: number;
 }) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   let query = admin
     .from("content_items")
     .select(
@@ -115,7 +115,7 @@ export async function listAgentContent(options: {
 }
 
 export async function getAgentContent(id: string) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data, error } = await admin
     .from("content_items")
     .select(
@@ -130,7 +130,7 @@ export async function getAgentContent(id: string) {
 
 export async function listContentReviewComments(id: string) {
   await getAgentContent(id);
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data, error } = await admin
     .from("content_review_comments")
     .select("id, content_item_id, content_version, author_user_id, author_email, body, anchor_text, status, applied_in_version, created_at, updated_at")
@@ -146,10 +146,10 @@ export async function addContentReviewComment(
 ) {
   const content = await getAgentContent(input.id);
   if (!content.version) throw new Error("content_version_missing");
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   let authorEmail = input.authorEmail?.trim().toLowerCase() ?? "";
   if (!authorEmail && principal.actorUserId) {
-    const { data } = await admin.auth.admin.getUserById(principal.actorUserId);
+    const { data } = await getServerUser(admin, principal.actorUserId);
     authorEmail = data.user?.email?.toLowerCase() ?? "";
   }
   if (!authorEmail) authorEmail = "lupe@herzenco.co";
@@ -177,7 +177,7 @@ export async function addContentReviewComment(
 }
 
 export async function listWorkspaceContent(limit = 100) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data, error } = await admin
     .from("content_items")
     .select(
@@ -191,94 +191,28 @@ export async function listWorkspaceContent(limit = 100) {
 
 export async function publishWorkspaceContent(id: string, actorUserId: string | null) {
   const content = await getAgentContent(id);
-  if (content.status === "unpublished") {
-    throw new Error("use_republish_endpoint_for_unpublished_content");
-  }
-  const latest = content.latestVersion;
-  if (!latest?.body_mdx) throw new Error("content_version_missing");
-  const admin = createSupabaseAdminClient();
-  const { data: property, error: propertyError } = await admin
-    .from("properties")
-    .select("id, slug, base_url, revalidate_url")
-    .eq("slug", content.property)
-    .single();
-  if (propertyError) throw new Error(propertyError.message);
-  const slug = slugify(latest.title);
-  const publishedAt = new Date().toISOString();
-  const publishedUrl = canonicalPublishedUrl(property.base_url, property.slug, slug);
-  const { error: itemError } = await admin
-    .from("content_items")
-    .update({ status: "published", slug, published_at: publishedAt, publish_at: null, published_url: publishedUrl })
-    .eq("id", id);
-  if (itemError) throw new Error(itemError.message);
-  const { error: feedError } = await admin.from("published_content_feed").upsert(
-    {
-      id,
-      property_slug: property.slug,
-      type: content.type,
-      slug,
-      title: latest.title,
-      body_mdx: latest.body_mdx,
-      excerpt: latest.excerpt,
-      meta_title: String(latest.meta_title ?? latest.title).slice(0, 60),
-      meta_description: String(latest.meta_description ?? latest.excerpt).slice(0, 155),
-      faq: latest.faq ?? [],
-      json_ld: latest.json_ld ?? {},
-      hero_image_url: null,
-      published_at: publishedAt,
-      updated_at: publishedAt,
-    },
-    { onConflict: "id" },
-  );
-  if (feedError) throw new Error(feedError.message);
-  const { error: auditError } = await admin.from("agent_audit_log").insert({
-    actor_user_id: actorUserId,
-    action: "content.publish",
-    target_type: "content_item",
-    target_id: id,
-    metadata: { property: property.slug, source: "human_review" },
+  if (!content.latestVersion?.title) throw new Error("content_version_missing");
+  const admin = await createSupabaseAdminClient();
+  const { data, error } = await admin.rpc(process.env.SUPABASE_SERVICE_ROLE_KEY ? "publish_shared_article" : "publish_current_article", {
+    p_content_id: id, p_actor_user_id: actorUserId, p_slug: slugify(content.latestVersion.title),
   });
-  if (auditError) throw new Error(`audit_failed: ${auditError.message}`);
-  await recordContentAudit({
-    contentItemId: id,
-    actor: {
-      userId: actorUserId,
-      type: actorUserId ? "user" : "system",
-    },
-    action: "content.publish",
-    version: latest.version,
-    changes: [
-      { field: "status", before: content.status, after: "published" },
-      { field: "slug", before: null, after: slug },
-      { field: "published_at", before: content.publishedAt, after: publishedAt },
-      { field: "published_url", before: content.publishedUrl, after: publishedUrl },
-    ],
-    metadata: { property: property.slug, source: actorUserId ? "human_review" : "scheduled_cron" },
-  });
+  if (error) throw new Error(error.message);
   let websiteBuildTriggered = false;
   let websiteBuildError: string | null = null;
-  if (property.revalidate_url) {
-    try {
-      await triggerWebsiteBuild(property.revalidate_url);
-      websiteBuildTriggered = true;
-    } catch (error) {
-      websiteBuildError = error instanceof Error ? error.message : "Website build trigger failed";
-    }
+  try {
+    await triggerWebsiteBuild(data.deployHookUrl);
+    websiteBuildTriggered = true;
+  } catch (error) {
+    websiteBuildError = error instanceof Error ? error.message : "Website build trigger failed";
+    await admin.from("content_items").update({ publication_sync_status: "failed", publication_sync_error: websiteBuildError,
+      publication_sync_updated_at: new Date().toISOString() }).eq("id", id);
   }
-  return {
-    id,
-    slug,
-    property: property.slug,
-    status: "published",
-    publishedAt,
-    publishedUrl,
-    websiteBuildTriggered,
-    websiteBuildError,
-  };
+  return { id: data.id, slug: data.slug, property: data.property, status: "published",
+    publishedAt: data.publishedAt, publishedUrl: data.publishedUrl, websiteBuildTriggered, websiteBuildError };
 }
 
 export async function publishDueScheduledContent() {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const now = new Date().toISOString();
   const { data, error } = await admin
     .from("content_items")
@@ -318,7 +252,7 @@ export async function generateAgentDraft(
   }
 
   const provider = getProvider("openai");
-  const model = process.env.OPENAI_TEXT_MODEL?.trim() || "gpt-5.6-terra";
+  const model = process.env.OPENAI_TEXT_MODEL?.trim() || "gpt-4.1-mini";
   const prompt = buildGenerationPrompt(input, context, contentType);
   const result = await provider.generateText({
     model,
@@ -331,7 +265,7 @@ export async function generateAgentDraft(
   if (!title) throw new Error("generated_title_missing");
 
   const excerpt = extractExcerpt(body, contentType);
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data: item, error: itemError } = await admin
     .from("content_items")
     .insert({
@@ -365,7 +299,7 @@ export async function generateAgentDraft(
     },
   }).select("id").single();
   if (versionError) {
-    await admin.from("content_items").delete().eq("id", item.id);
+    await admin.from("content_items").update({ status: "failed" }).eq("id", item.id);
     throw new Error(versionError.message);
   }
   try {
@@ -455,7 +389,7 @@ export async function reviseAgentDraft(
 
   const context = await loadPropertyContext(current.property);
   const provider = getProvider("openai");
-  const model = process.env.OPENAI_TEXT_MODEL?.trim() || "gpt-5.6-terra";
+  const model = process.env.OPENAI_TEXT_MODEL?.trim() || "gpt-4.1-mini";
   const result = await provider.generateText({
     model,
     instructions: buildGenerationInstructions(current.type, context.language),
@@ -472,7 +406,7 @@ export async function reviseAgentDraft(
   const title = extractGeneratedTitle(body, current.type) || latest.title;
   const excerpt = extractExcerpt(body, current.type);
   const version = latest.version + 1;
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data: savedVersion, error } = await admin.from("content_versions").insert({
     content_item_id: current.id,
     version,
@@ -521,8 +455,7 @@ export async function runAgentQa(id: string, principal: AgentPrincipal) {
     context: context.context,
     language: context.language,
   });
-  const admin = createSupabaseAdminClient();
-  await admin.from("eval_results").delete().eq("content_version_id", String(latest.id));
+  const admin = await createSupabaseAdminClient();
   await persistQa(current.id, String(latest.id), qa, admin);
   await auditAgent(principal, "content.qa", "content_item", current.id, {
     version: latest.version,
@@ -530,8 +463,8 @@ export async function runAgentQa(id: string, principal: AgentPrincipal) {
     model: qa.model,
     changes: [
       { field: "quality_score", before: current.qualityScore, after: qa.qualityScore },
-      { field: "meta_title", before: latest.meta_title, after: qa.metaTitle },
-      { field: "meta_description", before: latest.meta_description, after: qa.metaDescription },
+      { field: "qa_suggested_meta_title", before: null, after: qa.metaTitle },
+      { field: "qa_suggested_meta_description", before: null, after: qa.metaDescription },
     ],
   });
   return getAgentContent(current.id);
@@ -555,7 +488,7 @@ export async function reviseAgentDraftFromComments(
   ].join("\n\n");
   const revised = await reviseAgentDraft({ id, revisionRequest }, principal);
   if (!revised.version) throw new Error("revised_version_missing");
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const commentIds = comments.map((comment) => comment.id);
   const { error } = await admin
     .from("content_review_comments")
@@ -615,7 +548,7 @@ export async function reviseAgentDraftFromComments(
 }
 
 export async function submitAgentDraftForReview(id: string, principal: AgentPrincipal) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data, error } = await admin
     .from("content_items")
     .update({ status: "needs_review" })
@@ -635,7 +568,7 @@ export async function rejectAgentContent(id: string, principal: AgentPrincipal) 
   const current = await getAgentContent(id);
   if (current.status === "published") throw new Error("published_content_cannot_be_rejected");
   if (current.status === "unpublished") throw new Error("unpublished_content_cannot_be_rejected");
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data, error } = await admin
     .from("content_items")
     .update({ status: "rejected" })
@@ -669,10 +602,11 @@ export async function approveAgentContent(
     throw new Error("publish_date_must_be_in_the_future");
   }
   await markContentApproved(id, principal);
-  const admin = createSupabaseAdminClient();
+  const content = await getAgentContent(id);
+  const admin = await createSupabaseAdminClient();
   const { error } = await admin
     .from("content_items")
-    .update({ status: "scheduled", publish_at: new Date(publishAt).toISOString() })
+    .update({ status: "scheduled", slug: slugify(content.latestVersion?.title || content.title || "article"), publish_at: new Date(publishAt).toISOString() })
     .eq("id", id)
     .eq("status", "approved");
   if (error) throw new Error(error.message);
@@ -687,7 +621,7 @@ export async function approveAgentContent(
 }
 
 async function markContentApproved(id: string, principal: AgentPrincipal) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data, error } = await admin
     .from("content_items")
     .update({ status: "approved" })
@@ -708,10 +642,10 @@ async function markContentApproved(id: string, principal: AgentPrincipal) {
 }
 
 async function loadPropertyContext(slug: string) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data: property, error } = await admin
     .from("properties")
-    .select("id, slug, language, brand_profiles(*), brand_context_docs(title, content_md, sort_order)")
+    .select("id, slug, language, brand_profiles(*), brand_context_docs(title, content_md, sort_order, active)")
     .eq("slug", slug)
     .eq("active", true)
     .maybeSingle();
@@ -719,7 +653,7 @@ async function loadPropertyContext(slug: string) {
   if (!property) throw new Error("property_not_found");
   const profile = Array.isArray(property.brand_profiles) ? property.brand_profiles[0] : property.brand_profiles;
   const docs = Array.isArray(property.brand_context_docs)
-    ? [...property.brand_context_docs].sort((a, b) => a.sort_order - b.sort_order)
+    ? [...property.brand_context_docs.filter((doc) => doc.active)].sort((a, b) => a.sort_order - b.sort_order)
     : [];
   await sunsetExpiredResearchForPropertyId(property.id);
   const [feedbackResult, researchResult] = await Promise.all([
@@ -868,28 +802,17 @@ async function persistQa(
   contentItemId: string,
   contentVersionId: string,
   qa: QaResult,
-  admin: ReturnType<typeof createSupabaseAdminClient>,
+  admin: Awaited<ReturnType<typeof createSupabaseAdminClient>>,
 ) {
-  const { error: versionError } = await admin.from("content_versions").update({
-    meta_title: qa.metaTitle,
-    meta_description: qa.metaDescription,
-    social_meta: {
-      ogDescription: qa.metaDescription,
-      ogTitle: qa.ogTitle,
-      ogType: "article",
-      keywords: qa.keywords,
-      qaModel: qa.model,
-      checkedBy: "anthropic",
-    },
-  }).eq("id", contentVersionId);
-  if (versionError) throw new Error(versionError.message);
+  // QA appends evidence and suggestions; it never rewrites a saved version.
+  const runId = randomUUID();
   const { error: evalError } = await admin.from("eval_results").insert(
     qa.checks.map((check) => ({
       content_version_id: contentVersionId,
       check_name: check.name,
       score: check.score,
       passed: check.passed,
-      details: { detail: check.detail, hard: check.hard, reviewer: "anthropic", model: qa.model },
+      details: { runId, detail: check.detail, hard: check.hard, reviewer: "anthropic", model: qa.model, suggestedMetaTitle: qa.metaTitle, suggestedMetaDescription: qa.metaDescription, suggestedKeywords: qa.keywords },
     })),
   );
   if (evalError) throw new Error(evalError.message);
@@ -1025,12 +948,6 @@ function normalizeContentRecord(record: Record<string, unknown>, includeBody = f
   };
 }
 
-function canonicalPublishedUrl(baseUrl: string, property: string, slug: string) {
-  const base = baseUrl.replace(/\/$/, "");
-  if (property === "herzenco-social") return base;
-  return `${base}/resources/${encodeURIComponent(slug)}/`;
-}
-
 function safeProviderError(error: unknown) {
   const message = error instanceof Error ? error.message : "Unknown provider error";
   if (/authentication_error|api key is invalid|incorrect api key/i.test(message)) {
@@ -1053,7 +970,7 @@ async function auditAgent(
   targetId: string,
   metadata: Record<string, unknown>,
 ) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { error } = await admin.from("agent_audit_log").insert({
     actor_user_id: principal.actorUserId,
     api_key_id: principal.apiKeyId,

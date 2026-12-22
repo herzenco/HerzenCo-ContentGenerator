@@ -67,7 +67,7 @@ async function mutatePublicationState(input: {
   actor: HumanPublicationActor;
   action: "content.unpublish" | "content.republish";
 }) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data: item, error: itemError } = await admin
     .from("content_items")
     .select("id, properties!inner(slug, revalidate_url)")
@@ -76,7 +76,9 @@ async function mutatePublicationState(input: {
   if (itemError) throw new Error(itemError.message);
   if (!item) throw new Error("content_not_found");
 
-  const { data, error } = await admin.rpc(input.rpc, input.rpcArgs);
+  const rpc = process.env.SUPABASE_SERVICE_ROLE_KEY ? input.rpc
+    : input.rpc === "unpublish_content_item" ? "unpublish_current_content" : "republish_current_content";
+  const { data, error } = await admin.rpc(rpc, input.rpcArgs);
   if (error) throw new Error(error.message);
 
   const mutation = asMutationResult(data, input.id);
@@ -134,7 +136,7 @@ async function finalizePublicationSync(input: {
   syncError: string | null;
   websiteBuildTriggered: boolean;
 }): Promise<PublicationMutationResult> {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const updatedAt = new Date().toISOString();
   const { error } = await admin
     .from("content_items")

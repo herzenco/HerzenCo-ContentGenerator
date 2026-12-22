@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createSupabaseAdminClient } from "@/utils/supabase/admin";
+import { createSupabaseAdminClient, getServerUser } from "@/utils/supabase/admin";
 
 export type FeedbackEntryType = "feedback" | "edit" | "rule";
 
@@ -32,7 +32,7 @@ export interface PropertyResearchEntry {
 }
 
 export async function listPropertyKnowledge(slug: string) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const property = await getProperty(slug);
   await sunsetExpiredResearchForPropertyId(property.id);
   const [feedbackResult, researchResult] = await Promise.all([
@@ -80,7 +80,7 @@ export async function listPropertyKnowledge(slug: string) {
 }
 
 export async function sunsetExpiredResearchForPropertyId(propertyId: string) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const now = new Date().toISOString();
   const { error } = await admin
     .from("property_research_entries")
@@ -102,7 +102,7 @@ export async function recordResearchUsage(input: {
   generatedBody: string;
   request: string;
 }) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const generatedText = `${input.request}\n${input.generatedTitle}\n${input.generatedBody}`;
   for (const entry of input.research) {
     const matchScore = researchMatchScore(entry.title, entry.body, generatedText);
@@ -166,7 +166,7 @@ export async function addPropertyFeedbackRule(input: {
   actorUserId: string;
   actorEmail: string;
 }) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const property = await getProperty(input.slug);
   const { data, error } = await admin
     .from("property_feedback_rules")
@@ -195,8 +195,8 @@ export async function addAgentPropertyFeedbackRule(input: {
   sourceContentItemId?: string;
   actorUserId: string;
 }) {
-  const admin = createSupabaseAdminClient();
-  const { data } = await admin.auth.admin.getUserById(input.actorUserId);
+  const admin = await createSupabaseAdminClient();
+  const { data } = await getServerUser(admin, input.actorUserId);
   return addPropertyFeedbackRule({
     ...input,
     actorEmail: data.user?.email?.toLowerCase() ?? "agent",
@@ -213,7 +213,7 @@ export async function addPropertyResearch(input: {
   actorUserId: string;
   actorEmail: string;
 }) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const property = await getProperty(input.slug);
   const { data, error } = await admin
     .from("property_research_entries")
@@ -266,8 +266,8 @@ export async function addAgentPropertyResearch(input: {
   expiresInDays?: number;
   actorUserId: string;
 }) {
-  const admin = createSupabaseAdminClient();
-  const { data } = await admin.auth.admin.getUserById(input.actorUserId);
+  const admin = await createSupabaseAdminClient();
+  const { data } = await getServerUser(admin, input.actorUserId);
   return addPropertyResearch({
     ...input,
     actorEmail: data.user?.email?.toLowerCase() ?? "agent",
@@ -275,7 +275,7 @@ export async function addAgentPropertyResearch(input: {
 }
 
 async function getProperty(slug: string) {
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data, error } = await admin
     .from("properties")
     .select("id, slug")

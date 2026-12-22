@@ -31,7 +31,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "https_url_required" }, { status: 400 });
   }
 
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const { data: item, error: itemError } = await admin
     .from("content_items")
     .select("id, status, published_url, properties!inner(base_url)")

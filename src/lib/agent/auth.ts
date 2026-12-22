@@ -17,7 +17,7 @@ export async function authenticateAgentRequest(
   const token = authorization.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
   if (!token || token.length < 32) return null;
 
-  const admin = createSupabaseAdminClient();
+  const admin = await createSupabaseAdminClient();
   const keyHash = hashAgentToken(token);
   const { data, error } = await admin
     .from("api_keys")
