@@ -11,7 +11,7 @@ const format = (value: number) => value.toLocaleString("en-US");
 export function VercelAnalyticsReport({ report }: { report: Awaited<ReturnType<typeof getVercelAnalytics>> }) {
   if (report.status !== "connected") {
     const message = report.status === "not_configured" ? "The Vercel connection is awaiting activation. First-party metrics remain available below."
-      : report.error === "collection_disabled" ? "Web Analytics collection must be enabled for herzenco.co in Vercel. First-party metrics remain available below."
+      : report.error === "not_available" ? "Vercel analytics could not be accessed for herzenco.co. The connection needs review. First-party metrics remain available below."
       : report.error === "access_denied" ? "The Vercel connection needs its access renewed. First-party metrics remain available below."
       : "Vercel metrics are temporarily unavailable. First-party metrics remain available below.";
     return <section className="rounded-xl border p-6"><h2 className="text-xl font-semibold">Vercel Web Analytics</h2>

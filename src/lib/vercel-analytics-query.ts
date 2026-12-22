@@ -20,6 +20,13 @@ export function analyticsWindow(days: 7 | 30, now = Date.now()) {
 export function analyticsUrl(resource: "visits/count" | "visits/aggregate" | "events/aggregate", window: ReturnType<typeof analyticsWindow>, by?: string) {
   const url = new URL(`https://api.vercel.com/v1/query/web-analytics/${resource}`);
   for (const [key, value] of Object.entries({ projectId: WEBSITE_PROJECT_ID, teamId: TEAM_ID, ...window })) url.searchParams.set(key, value);
+  if (resource === "visits/count") {
+    // This endpoint truncates `until` to midnight and excludes that day. Include today.
+    const end = new Date(window.until);
+    end.setUTCHours(0, 0, 0, 0);
+    end.setUTCDate(end.getUTCDate() + 1);
+    url.searchParams.set("until", end.toISOString());
+  }
   if (resource !== "visits/count") {
     url.searchParams.set("filter", "environment eq 'production'");
     url.searchParams.set("by", by!);
@@ -35,7 +42,7 @@ export async function queryVercelAnalytics(token: string, days: 7 | 30, request:
       headers: { Authorization: `Bearer ${token}` },
       next: { revalidate: 300 }, signal: AbortSignal.timeout(12000), redirect: "error",
     });
-    if (!response.ok) throw new Error(response.status === 404 ? "collection_disabled" : response.status === 401 || response.status === 403 ? "access_denied" : "provider_unavailable");
+    if (!response.ok) throw new Error(response.status === 404 ? "not_available" : response.status === 401 || response.status === 403 ? "access_denied" : "provider_unavailable");
     return response.json() as Promise<unknown>;
   };
   const [totals, daily, events, ...dimensions] = await Promise.allSettled([
@@ -49,7 +56,7 @@ export async function queryVercelAnalytics(token: string, days: 7 | 30, request:
       pageviews: row.pageviews, visitors: row.visitors,
     }))),
   ]);
-  const errorCode = totals.status === "rejected" && totals.reason instanceof Error && ["collection_disabled", "access_denied"].includes(totals.reason.message)
+  const errorCode = totals.status === "rejected" && totals.reason instanceof Error && ["not_available", "access_denied"].includes(totals.reason.message)
     ? totals.reason.message : "provider_unavailable";
   return {
     source: "vercel" as const, status: totals.status === "fulfilled" ? "connected" as const : "unavailable" as const,

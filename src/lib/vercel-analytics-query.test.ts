@@ -17,7 +17,10 @@ test("visitor totals remain provider totals rather than the sum of daily or page
     assert.equal(url.origin, "https://api.vercel.com");
     assert.equal(url.searchParams.get("projectId"), WEBSITE_PROJECT_ID);
     assert.equal(options?.redirect, "error");
-    if (url.pathname.endsWith("/count")) return response({ pageviews: 12, visitors: 3 });
+    if (url.pathname.endsWith("/count")) {
+      assert.equal(url.searchParams.get("until"), "2026-10-16T00:00:00.000Z", "Totals must include the current UTC day despite provider truncation");
+      return response({ pageviews: 12, visitors: 3 });
+    }
     assert.equal(url.searchParams.get("filter"), "environment eq 'production'");
     const by = url.searchParams.get("by")!;
     if (by === "day") return response([

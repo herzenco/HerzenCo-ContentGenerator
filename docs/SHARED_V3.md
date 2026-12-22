@@ -92,8 +92,11 @@ Activation requires Web Analytics enabled for the website project in Vercel and 
 project-scoped token for `herzen-co-unified`, with an expiration and rotation reminder; personal
 API tokens may still permit writes within that single project, so never use a full-account or
 team-wide token. The application makes only GET requests to fixed analytics endpoints.
-Vercel requires interactive owner confirmation to enable the paid collection feature; deployment
-does not bypass this. No plan upgrade or paid activation is performed by the application.
+The website's Web Analytics collection is already enabled and has real data. The connected app
+cannot mint a personal access token; the owner must create the project-scoped credential and
+save it in the content project's production environment. Do not re-enable collection or change
+the team's plan. The count API truncates its exclusive end to a UTC day, so total queries use
+tomorrow's midnight to include the current day; aggregate queries use the current reporting cutoff.
 
 Run typecheck, lint, build, publication tests, and both content-protection checks before release.
 The website's tests cover feed pagination, private-field stripping in metrics, and scoped rebuild
