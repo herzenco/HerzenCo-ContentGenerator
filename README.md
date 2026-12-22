@@ -36,7 +36,11 @@ In Grok Bot, open **Connect apps → Add a custom connector**. Set the name to *
 the type to **Remote HTTPS**, and the URL to `https://content.herzenco.co/mcp/grok`. Add an
 `Authorization` header with `Bearer <connector token>` as its value.
 
-- `list_website_articles` finds the IDs and versions of saved website articles.
+- `list_website_articles` finds the IDs and versions of saved website articles, including drafts.
+- `get_website_article` reads the current title, body, excerpt, status, version, and review comments.
+- `create_website_draft` saves a finished article as a draft or uses a prompt to generate an article for review.
+- `revise_website_draft` appends a version from a revision request or a complete replacement draft. Pass the current version to guard against concurrent edits.
+- `submit_website_draft_for_review` moves a draft into Herzen's review queue for a publication decision.
 - `publish_website_article` publishes an exact saved version from the review queue and requests a website build. The result includes the canonical URL and the status of the build request.
 - `get_website_analytics` reports first-party pageviews and leads for the past 7 or 30 UTC days and includes the Vercel report when configured.
 

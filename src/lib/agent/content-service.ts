@@ -3,6 +3,7 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { getProvider } from "@/lib/ai/providers";
 import type { AgentPrincipal } from "@/lib/agent/auth";
+import { websiteProperty, type GrokbotAuthoring, type WebsiteDraftResult, type WebsiteDraftText, type WebsitePropertyContext } from "@/lib/agent/grokbot-authoring";
 import { recordContentAudit, type ContentAuditChange } from "@/lib/content-audit";
 import { triggerWebsiteBuild } from "@/lib/published-content";
 import {
@@ -238,11 +239,18 @@ export async function publishDueScheduledContent() {
   return { checkedAt: now, processed: results.length, results };
 }
 
+export function generateAgentDraft(input: GenerateDraftInput, principal: AgentPrincipal):
+  Promise<AgentContentRecord & { qaStatus?: string; warnings?: string[] }>;
+export function generateAgentDraft(input: GenerateDraftInput, principal: GrokbotAuthoring): Promise<WebsiteDraftResult>;
 export async function generateAgentDraft(
   input: GenerateDraftInput,
-  principal: AgentPrincipal,
+  principal: AgentPrincipal | GrokbotAuthoring,
 ) {
-  const context = await loadPropertyContext(input.property);
+  const connector = "getContext" in principal;
+  if (connector && (input.property !== websiteProperty || (input.contentType && input.contentType !== "article"))) {
+    throw new Error("article_not_found");
+  }
+  const context = connector ? formatPropertyContext(await principal.getContext()) : await loadPropertyContext(input.property);
   const contentType = input.contentType ?? (input.property === "herzenco-social" ? "social_post" : "article");
   if (input.property === "herzenco-social" && contentType !== "social_post") {
     throw new Error("social_property_requires_social_post");
@@ -265,6 +273,14 @@ export async function generateAgentDraft(
   if (!title) throw new Error("generated_title_missing");
 
   const excerpt = extractExcerpt(body, contentType);
+  if (connector) {
+    const draft = { title, body, excerpt };
+    return principal.saveDraft(draft, {
+      generation: { model: result.model, prompt: input.prompt, contextHash: context.hash },
+      qa: await grokbotDraftQa(draft, context),
+    });
+  }
+
   const admin = await createSupabaseAdminClient();
   const { data: item, error: itemError } = await admin
     .from("content_items")
@@ -377,10 +393,25 @@ async function recordResearchUsageSafely(
   }
 }
 
+export function reviseAgentDraft(input: ReviseDraftInput, principal: AgentPrincipal): Promise<AgentContentRecord>;
+export function reviseAgentDraft(input: ReviseDraftInput & { version: number }, principal: GrokbotAuthoring): Promise<WebsiteDraftResult>;
 export async function reviseAgentDraft(
-  input: ReviseDraftInput,
-  principal: AgentPrincipal,
+  input: ReviseDraftInput & { version?: number },
+  principal: AgentPrincipal | GrokbotAuthoring,
 ) {
+  if ("getArticle" in principal) {
+    const current = await principal.getArticle(input.id);
+    if (current.version !== input.version) throw new Error("article_version_changed");
+    if (current.status !== "draft" && current.status !== "needs_review") throw new Error("article_not_editable");
+    const context = formatPropertyContext(await principal.getContext());
+    const { draft, model } = await prepareDraftRevision(input, current, "article", context);
+    return principal.saveDraft(draft, {
+      revision: { id: current.id, version: current.version },
+      generation: { model, prompt: input.revisionRequest, contextHash: context.hash },
+      qa: await grokbotDraftQa(draft, context),
+    });
+  }
+
   const current = await getAgentContent(input.id);
   if (current.status === "published") throw new Error("published_content_cannot_be_revised_in_place");
   if (current.status === "unpublished") throw new Error("unpublished_content_cannot_be_revised_in_place");
@@ -388,23 +419,9 @@ export async function reviseAgentDraft(
   if (!latest) throw new Error("content_version_missing");
 
   const context = await loadPropertyContext(current.property);
-  const provider = getProvider("openai");
-  const model = process.env.OPENAI_TEXT_MODEL?.trim() || "gpt-4.1-mini";
-  const result = await provider.generateText({
-    model,
-    instructions: buildGenerationInstructions(current.type, context.language),
-    prompt: [
-      "Revise the draft below according to the request.",
-      `REVISION REQUEST:\n${input.revisionRequest}`,
-      `CURRENT DRAFT:\n${latest.body_mdx}`,
-      `BRAND CONTEXT:\n${context.context}`,
-      "Return the complete revised deliverable using the original output contract.",
-    ].join("\n\n"),
-    maxOutputTokens: 8_000,
-  });
-  const body = current.type === "social_post" ? sanitizeSocialOutput(result.text) : result.text.trim();
-  const title = extractGeneratedTitle(body, current.type) || latest.title;
-  const excerpt = extractExcerpt(body, current.type);
+  const { draft: { body, title, excerpt }, model } = await prepareDraftRevision(
+    input, { title: latest.title, body: latest.body_mdx }, current.type, context,
+  );
   const version = latest.version + 1;
   const admin = await createSupabaseAdminClient();
   const { data: savedVersion, error } = await admin.from("content_versions").insert({
@@ -417,7 +434,7 @@ export async function reviseAgentDraft(
     meta_description: excerpt.slice(0, 155),
     faq: [],
     json_ld: {},
-    generation_model: result.model,
+    generation_model: model,
     prompt_snapshot: input.revisionRequest,
     context_hash: context.hash,
     social_meta: { title, property: current.property, generatedBy: "agent_api" },
@@ -433,7 +450,7 @@ export async function reviseAgentDraft(
   await persistQa(current.id, savedVersion.id, qa, admin);
   await auditAgent(principal, "content.revise", "content_item", current.id, {
     version,
-    model: result.model,
+    model,
     changes: [
       { field: "title", before: latest.title, after: title },
       { field: "body", before: latest.body_mdx, after: body },
@@ -441,6 +458,29 @@ export async function reviseAgentDraft(
     ],
   });
   return getAgentContent(current.id);
+}
+
+async function prepareDraftRevision(
+  input: ReviseDraftInput,
+  current: { title: string; body?: string },
+  contentType: ContentType,
+  context: ReturnType<typeof formatPropertyContext>,
+) {
+  const result = await getProvider("openai").generateText({
+    model: process.env.OPENAI_TEXT_MODEL?.trim() || "gpt-4.1-mini",
+    instructions: buildGenerationInstructions(contentType, context.language),
+    prompt: [
+      "Revise the draft below according to the request.",
+      `REVISION REQUEST:\n${input.revisionRequest}`,
+      `CURRENT DRAFT:\n${current.body}`,
+      `BRAND CONTEXT:\n${context.context}`,
+      "Return the complete revised deliverable using the original output contract.",
+    ].join("\n\n"),
+    maxOutputTokens: 8_000,
+  });
+  const body = contentType === "social_post" ? sanitizeSocialOutput(result.text) : result.text.trim();
+  const title = extractGeneratedTitle(body, contentType) || current.title;
+  return { draft: { body, title, excerpt: extractExcerpt(body, contentType) }, model: result.model };
 }
 
 export async function runAgentQa(id: string, principal: AgentPrincipal) {
@@ -547,7 +587,10 @@ export async function reviseAgentDraftFromComments(
   };
 }
 
-export async function submitAgentDraftForReview(id: string, principal: AgentPrincipal) {
+export function submitAgentDraftForReview(id: string, principal: AgentPrincipal): Promise<AgentContentRecord>;
+export function submitAgentDraftForReview(id: string, principal: GrokbotAuthoring, version?: number): Promise<WebsiteDraftResult>;
+export async function submitAgentDraftForReview(id: string, principal: AgentPrincipal | GrokbotAuthoring, version?: number) {
+  if ("submitDraft" in principal) return principal.submitDraft(id, version);
   const admin = await createSupabaseAdminClient();
   const { data, error } = await admin
     .from("content_items")
@@ -651,10 +694,6 @@ async function loadPropertyContext(slug: string) {
     .maybeSingle();
   if (error) throw new Error(error.message);
   if (!property) throw new Error("property_not_found");
-  const profile = Array.isArray(property.brand_profiles) ? property.brand_profiles[0] : property.brand_profiles;
-  const docs = Array.isArray(property.brand_context_docs)
-    ? [...property.brand_context_docs.filter((doc) => doc.active)].sort((a, b) => a.sort_order - b.sort_order)
-    : [];
   await sunsetExpiredResearchForPropertyId(property.id);
   const [feedbackResult, researchResult] = await Promise.all([
     admin
@@ -672,14 +711,24 @@ async function loadPropertyContext(slug: string) {
   ]);
   if (feedbackResult.error) throw new Error(feedbackResult.error.message);
   if (researchResult.error) throw new Error(researchResult.error.message);
-  const supersededFeedback = new Set(
-    (feedbackResult.data ?? []).map((entry) => entry.supersedes_id).filter(Boolean),
-  );
-  const supersededResearch = new Set(
-    (researchResult.data ?? []).map((entry) => entry.supersedes_id).filter(Boolean),
-  );
-  const feedback = (feedbackResult.data ?? []).filter((entry) => !supersededFeedback.has(entry.id));
-  const research = (researchResult.data ?? []).filter((entry) => !supersededResearch.has(entry.id));
+  return formatPropertyContext({
+    property: {
+      ...property,
+      brand_profiles: Array.isArray(property.brand_profiles) ? property.brand_profiles[0] ?? null : property.brand_profiles,
+      brand_context_docs: Array.isArray(property.brand_context_docs) ? property.brand_context_docs : [],
+    },
+    feedback: feedbackResult.data ?? [],
+    research: researchResult.data ?? [],
+  });
+}
+
+function formatPropertyContext({ property, feedback: allFeedback, research: allResearch }: WebsitePropertyContext) {
+  const profile = property.brand_profiles;
+  const docs = property.brand_context_docs.filter((doc) => doc.active).sort((a, b) => a.sort_order - b.sort_order);
+  const supersededFeedback = new Set(allFeedback.map((entry) => entry.supersedes_id).filter(Boolean));
+  const supersededResearch = new Set(allResearch.map((entry) => entry.supersedes_id).filter(Boolean));
+  const feedback = allFeedback.filter((entry) => !supersededFeedback.has(entry.id));
+  const research = allResearch.filter((entry) => !supersededResearch.has(entry.id));
   const context = [
     profile ? `VOICE:\n${profile.voice_description}\n\nAUDIENCE:\n${profile.audience}` : "",
     profile ? `PILLARS:\n${JSON.stringify(profile.content_pillars)}\n\nBANNED:\n${JSON.stringify(profile.banned_topics_claims)}` : "",
@@ -805,14 +854,9 @@ async function persistQa(
   admin: Awaited<ReturnType<typeof createSupabaseAdminClient>>,
 ) {
   // QA appends evidence and suggestions; it never rewrites a saved version.
-  const runId = randomUUID();
   const { error: evalError } = await admin.from("eval_results").insert(
-    qa.checks.map((check) => ({
-      content_version_id: contentVersionId,
-      check_name: check.name,
-      score: check.score,
-      passed: check.passed,
-      details: { runId, detail: check.detail, hard: check.hard, reviewer: "anthropic", model: qa.model, suggestedMetaTitle: qa.metaTitle, suggestedMetaDescription: qa.metaDescription, suggestedKeywords: qa.keywords },
+    qaEvidence(qa).map((check) => ({
+      ...check, content_version_id: contentVersionId,
     })),
   );
   if (evalError) throw new Error(evalError.message);
@@ -821,6 +865,25 @@ async function persistQa(
     status: "needs_review",
   }).eq("id", contentItemId);
   if (itemError) throw new Error(itemError.message);
+}
+
+function qaEvidence(qa: QaResult) {
+  const runId = randomUUID();
+  return qa.checks.map((check) => ({
+    check_name: check.name,
+    score: check.score,
+    passed: check.passed,
+    details: { runId, detail: check.detail, hard: check.hard, reviewer: "anthropic", model: qa.model, suggestedMetaTitle: qa.metaTitle, suggestedMetaDescription: qa.metaDescription, suggestedKeywords: qa.keywords },
+  }));
+}
+
+async function grokbotDraftQa(draft: WebsiteDraftText, context: ReturnType<typeof formatPropertyContext>) {
+  try {
+    const qa = await runAnthropicQa({ ...draft, contentType: "article", context: context.context, language: context.language });
+    return { score: qa.qualityScore, checks: qaEvidence(qa) };
+  } catch {
+    return undefined;
+  }
 }
 
 function buildGenerationInstructions(contentType: ContentType, language: string) {
